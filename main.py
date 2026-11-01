@@ -45,7 +45,7 @@ from prompt_toolkit.shortcuts import PromptSession
 
 from src.backend import CrackerBackend
 from src.config import HANDSHAKES_DIR, WORDLIST_NAME
-from src.console import colored_log, console, log_debug, log_error
+from src.console import colored_log, console, log_debug, log_error, safe_text
 from src.cracker import AircrackBackend, get_already_cracked_essids
 from src.hashcat import HASHCAT_EXHAUSTED, HASHCAT_UNSUPPORTED, HashcatBackend
 from src.setup import auto_setup
@@ -160,7 +160,7 @@ def main():
                 f"network(s). Processing {len(deduped)} remaining."
             )
             for path, reason in skipped:
-                console.print(f"  - {os.path.basename(path)} ({reason})")
+                console.print(f"  - {safe_text(os.path.basename(path))} ({reason})")
 
         backend: CrackerBackend
         if use_hashcat:
@@ -177,7 +177,7 @@ def main():
             base_essid = real_essid or strip_capture_extension(handshake_path)
 
             console.print(f"\n{SEPARATOR}")
-            console.print(f"Handshake {idx}/{len(deduped)}: {base_essid}")
+            console.print(f"Handshake {idx}/{len(deduped)}: {safe_text(base_essid)}")
 
             log_debug(f"main: routing to {backend.__class__.__name__} for {base_essid}")
             cracked = backend.crack(handshake_path, wordlist_path, base_essid)

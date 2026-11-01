@@ -60,7 +60,10 @@ def lower_process_priority(pid: int):
     system = platform.system()
     if system == "Windows":
         try:
-            handle = ctypes.windll.kernel32.OpenProcess(0x1F0FFF, False, pid)
+            # PROCESS_SET_INFORMATION | PROCESS_QUERY_INFORMATION is all
+            # SetPriorityClass needs; PROCESS_ALL_ACCESS asked for far more
+            # than required and fails on protected processes.
+            handle = ctypes.windll.kernel32.OpenProcess(0x0600, False, pid)
             if handle:
                 ctypes.windll.kernel32.SetPriorityClass(handle, 0x00004000)
                 ctypes.windll.kernel32.CloseHandle(handle)

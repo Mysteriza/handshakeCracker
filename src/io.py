@@ -7,17 +7,28 @@ import os
 import shutil
 import sys
 import tempfile
+import urllib.parse
 import urllib.request
 import zipfile
 
-from src.console import colored_log, log_error
+from src.console import colored_log, log_error, safe_text
 
 _IO_CHUNK = 1 << 20
+
+# Archives come from the network, so bound what a hostile or corrupted file
+# can write to disk before extraction starts.
+_MAX_EXTRACT_BYTES = 2 * 1024 * 1024 * 1024
 
 
 def download_with_progress(
     url: str, dest: str, label: str = "Downloading", expected_sha256: str | None = None
 ) -> bool:
+    if urllib.parse.urlsplit(url).scheme != "https":
+        colored_log(
+            "error",
+            f"Refusing to download over a non-HTTPS URL: {safe_text(url)}",
+        )
+        return False
     try:
 
         def report(block_count, block_size, total_size):
@@ -63,6 +74,13 @@ def extract_local_zip(
         os.makedirs(extract_to, exist_ok=True)
 
         with zipfile.ZipFile(zip_path, "r") as zf:
+            total_bytes = sum(zi.file_size for zi in zf.infolist())
+            if total_bytes > _MAX_EXTRACT_BYTES:
+                colored_log(
+                    "error",
+                    "Refusing to extract an archive that expands beyond 2 GB.",
+                )
+                return False
             for member in zf.namelist():
                 if subdir and not member.startswith(subdir):
                     continue

@@ -7,7 +7,7 @@ import time
 from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 
 from src.config import HCOV_DIR
-from src.console import colored_log, console, log_debug, log_error
+from src.console import colored_log, console, log_debug, log_error, safe_text
 from src.results import save_cracked_result
 from src.utils import lower_process_priority, sanitize_ssid, strip_capture_extension
 
@@ -74,16 +74,6 @@ def _parse_show_output(output: str) -> str | None:
         ):
             return pw_candidate
     return None
-
-
-def _save_result_file(
-    display_essid: str, wordlist_path: str, password: str, duration_str: str,
-    avg_speed_str: str,
-) -> str:
-    return save_cracked_result(
-        display_essid, wordlist_path, password, duration_str,
-        avg_speed_str=avg_speed_str,
-    )
 
 
 def _read_potfile(path: str) -> set[str]:
@@ -255,17 +245,17 @@ def crack_with_hashcat(
             "warning",
             "Already cracked before (found in potfile) — restoring result, skipping hashcat.",
         )
-        result_file = _save_result_file(
-            display_essid, wordlist_path, pre_password, "00:00", "0"
+        result_file = save_cracked_result(
+            display_essid, wordlist_path, pre_password, "00:00", avg_speed_str="0"
         )
-        console.print(f"  Password: [bold green]{pre_password}[/bold green]")
-        console.print(f"  Saved to: {result_file}")
+        console.print(f"  Password: [bold green]{safe_text(pre_password)}[/bold green]")
+        console.print(f"  Saved to: {safe_text(result_file)}")
         return pre_password
     messages = [
-        f"Cracking {display_essid}... Initializing kernels",
-        f"Cracking {display_essid}... Running",
-        f"Cracking {display_essid}... Testing candidates",
-        f"Cracking {display_essid}... Almost there",
+        f"Cracking {safe_text(display_essid)}... Initializing kernels",
+        f"Cracking {safe_text(display_essid)}... Running",
+        f"Cracking {safe_text(display_essid)}... Testing candidates",
+        f"Cracking {safe_text(display_essid)}... Almost there",
     ]
     progress = Progress(
         SpinnerColumn(spinner_name="dots12", style="cyan"),
@@ -375,11 +365,15 @@ def crack_with_hashcat(
             log_debug(
                 f"crack_with_hashcat: FOUND password={password!r} time={duration_str}"
             )
-            console.print(f"  Password: [bold green]{password}[/bold green]")
-            result_file = _save_result_file(
-                display_essid, wordlist_path, password, duration_str, avg_speed_str
+            console.print(f"  Password: [bold green]{safe_text(password)}[/bold green]")
+            result_file = save_cracked_result(
+                display_essid,
+                wordlist_path,
+                password,
+                duration_str,
+                avg_speed_str=avg_speed_str,
             )
-            console.print(f"  Saved to: {result_file}")
+            console.print(f"  Saved to: {safe_text(result_file)}")
             return password
         if proc.returncode not in (0, 1):
             log_debug(

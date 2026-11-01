@@ -210,6 +210,9 @@ def ensure_wordlist() -> bool:
     )
 
     colored_log("info", "Checking for wordlist updates...")
+    if not WORDLIST_URL.startswith("https://"):
+        colored_log("error", "Wordlist URL must use HTTPS; skipping update check.")
+        return os.path.exists(wordlist_path)
     try:
         req = urllib.request.Request(WORDLIST_URL, method="HEAD")
         with urllib.request.urlopen(req, timeout=10) as response:

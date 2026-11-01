@@ -1,11 +1,13 @@
 # ruff: noqa: E402
 import logging
 import os
+import re
 import sys
 import tempfile
 from datetime import datetime
 
 from rich.console import Console
+from rich.markup import escape
 
 
 def _enable_vt():
@@ -36,6 +38,21 @@ _enable_vt()
 # _enable_vt() plus Rich's own VT detection is sufficient on Win10+.
 
 console = Console(highlight=False)
+
+# C0/C1 control characters, including ESC. Capture files and wordlists can
+# carry arbitrary bytes (an SSID is only bounded by 32 bytes of length), so
+# anything printed from them must not reach the terminal verbatim.
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def safe_text(value: object) -> str:
+    """Make an untrusted value safe to print.
+
+    Escapes Rich markup so a capture or wordlist value cannot inject tags
+    (an SSID of ``[/]`` used to raise MarkupError and kill the whole run) and
+    drops control characters so it cannot inject terminal escape sequences.
+    """
+    return escape(_CONTROL_CHARS.sub("", str(value)))
 
 _logger = logging.getLogger("handshakeCracker")
 _logger.setLevel(logging.DEBUG)

@@ -9,7 +9,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 
 from src.backend import CrackerBackend
 from src.config import RESULTS_DIR
-from src.console import console, log_error
+from src.console import console, log_error, safe_text
 from src.results import save_cracked_result
 from src.utils import lower_process_priority, strip_capture_extension
 
@@ -129,12 +129,12 @@ class AircrackBackend(CrackerBackend):
     ) -> str | None:
         try:
             messages = [
-                f"Cracking {display_essid}... Initializing packet analyzer...",
-                f"Cracking {display_essid}... Extracting handshake from capture...",
-                f"Cracking {display_essid}... Loading wordlist into memory...",
-                f"Cracking {display_essid}... Brute-forcing PMK computation...",
-                f"Cracking {display_essid}... Testing key combinations...",
-                f"Cracking {display_essid}... Almost there, checking matches...",
+                f"Cracking {safe_text(display_essid)}... Initializing packet analyzer...",
+                f"Cracking {safe_text(display_essid)}... Extracting handshake from capture...",
+                f"Cracking {safe_text(display_essid)}... Loading wordlist into memory...",
+                f"Cracking {safe_text(display_essid)}... Brute-forcing PMK computation...",
+                f"Cracking {safe_text(display_essid)}... Testing key combinations...",
+                f"Cracking {safe_text(display_essid)}... Almost there, checking matches...",
             ]
             msg_idx = 0
             start_time = time.time()
@@ -175,7 +175,7 @@ class AircrackBackend(CrackerBackend):
                 if failures:
                     for detail in failures:
                         log_error("aircrack-ng fallback failed", Exception(detail))
-                        console.print(f"  [red]aircrack-ng error:[/red] {detail}")
+                        console.print(f"  [red]aircrack-ng error:[/red] {safe_text(detail)}")
                     console.print(
                         "  aircrack-ng could not process this capture, so no "
                         "password was tested."
@@ -208,7 +208,7 @@ class AircrackBackend(CrackerBackend):
                     strip_capture_extension(handshake_path) + "_determined_final"
                 )
 
-            console.print(f"  Password: {password}")
+            console.print(f"  Password: {safe_text(password)}")
             console.print(f"  Time: {time_str}")
 
             result_file = save_cracked_result(
@@ -216,7 +216,7 @@ class AircrackBackend(CrackerBackend):
                 handshake_path=handshake_path,
             )
 
-            console.print(f"  Saved to: {result_file}")
+            console.print(f"  Saved to: {safe_text(result_file)}")
             return password
 
         except Exception as e:

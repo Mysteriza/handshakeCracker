@@ -10,7 +10,7 @@ from prompt_toolkit.completion import PathCompleter
 from prompt_toolkit.shortcuts import PromptSession
 from prompt_toolkit.validation import ValidationError, Validator
 
-from src.console import colored_log, console, log_error
+from src.console import colored_log, console, log_error, safe_text
 from src.io import format_file_size
 
 
@@ -70,7 +70,7 @@ def choose_wordlist(session: PromptSession, default_path: str) -> str:
         discovered_wordlists.insert(0, default_path)
 
     for i, path in enumerate(discovered_wordlists, 1):
-        name = os.path.basename(path)
+        name = safe_text(os.path.basename(path))
         try:
             size_str = format_file_size(os.path.getsize(path))
             console.print(f"  {i}. Use {name} ({size_str})")
@@ -120,15 +120,17 @@ def choose_wordlist(session: PromptSession, default_path: str) -> str:
         final_path = discovered_wordlists[int(choice) - 1]
 
     if os.path.exists(final_path):
-        name = os.path.basename(final_path)
+        name = safe_text(os.path.basename(final_path))
         try:
             size_str = format_file_size(os.path.getsize(final_path))
             colored_log(
                 "success",
-                f"Wordlist loaded: {name} | Path: {final_path} ({size_str})",
+                f"Wordlist loaded: {name} | Path: {safe_text(final_path)} ({size_str})",
             )
         except OSError:
-            colored_log("success", f"Wordlist loaded: {name} | Path: {final_path}")
+            colored_log(
+                "success", f"Wordlist loaded: {name} | Path: {safe_text(final_path)}"
+            )
 
     return final_path
 

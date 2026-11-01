@@ -8,7 +8,7 @@ from scapy.all import PcapReader
 from scapy.layers.dot11 import Dot11, Dot11Beacon, Dot11Elt, Dot11ProbeResp
 from scapy.layers.eap import EAPOL_KEY
 
-from src.console import console
+from src.console import console, safe_text
 
 CHECK = "OK"
 CROSS = "--"
@@ -246,7 +246,7 @@ def validate_all_handshakes(
         v = validate_handshake(f)
         results.append((f, v))
 
-    name_width = max(len(os.path.basename(f)) for f, _ in results)
+    name_width = max(len(safe_text(os.path.basename(f))) for f, _ in results)
     name_width = max(name_width, 4)
     col_w = 4
     col_pmkid = 5
@@ -258,7 +258,7 @@ def validate_all_handshakes(
     invalid = []
 
     for f, v in results:
-        basename = os.path.basename(f)
+        basename = safe_text(os.path.basename(f))
         if v.error:
             cells = [basename, CROSS, CROSS, CROSS, CROSS, CROSS, "ERROR"]
             invalid.append((f, v.error))
