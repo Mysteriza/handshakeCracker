@@ -6,19 +6,104 @@ from scapy.all import PcapReader
 from scapy.layers.dot11 import Dot11, Dot11Beacon, Dot11Elt, Dot11ProbeResp
 from scapy.layers.eap import EAPOL, EAPOL_KEY
 
-from src.console import colored_log, log_debug, log_error
+from src.console import log_debug, log_error
 from src.validator import _classify_eapol
+
+REASON_NO_FRAMES = "no_frames"
+REASON_UNSUPPORTED_AKM = "unsupported_akm"
 
 
 def _m2_version_supported(m2_ek) -> bool:
-    """Hashcat mode 22000 rejects key descriptor version 0 (Salt-value
-    exception), so such networks must go through the aircrack-ng fallback
-    which reads the original capture bytes as-is."""
+    """True when hashcat mode 22000 can load this EAPOL message.
+
+    Mode 22000 rejects key descriptor version 0 with a Salt-value exception.
+    Version 0 is only used by non-PSK AKMs (SAE / OWE / FILS), so such a
+    capture is not wordlist-crackable at all and is reported as unsupported.
+    """
     try:
         ver = int(getattr(m2_ek, "key_descriptor_type_version", 0) or 0)
     except Exception:
         return False
     return ver in (1, 2, 3)
+
+
+_PMKID_OUI = bytes.fromhex("000fac")
+
+
+def _extract_pmkid(ek) -> str | None:
+    """Return the PMKID carried by an EAPOL key-data KDE, as lowercase hex.
+
+    The PMKID key-data encapsulation is the vendor element 00:0f:ac:04 followed
+    by the 16-byte PMKID. Hashcat mode 22000 stores it as a `WPA*01*` line and
+    never looks at the key descriptor version, so this rescues captures that
+    the `WPA*02*` (EAPOL) path has to reject.
+    """
+    data = b""
+    for attr in ("key_data", "keydata", "key_information_data"):
+        try:
+            val = getattr(ek, attr, None)
+            if val:
+                data = bytes(val)
+                break
+        except Exception:
+            continue
+    if len(data) < 8:
+        return None
+    idx = data.find(_PMKID_OUI)
+    while idx != -1:
+        if idx + 4 <= len(data) and data[idx + 3] == 0x04 and idx + 20 <= len(data):
+            return data[idx + 4 : idx + 20].hex()
+        idx = data.find(_PMKID_OUI, idx + 1)
+    return None
+
+
+def _find_pmkid(frames: dict) -> str | None:
+    for msg in ("M1", "M2", "M3", "M4"):
+        pkt = frames.get(msg)
+        if pkt is None or not pkt.haslayer(EAPOL_KEY):
+            continue
+        pmkid = _extract_pmkid(pkt[EAPOL_KEY])
+        if pmkid:
+            return pmkid
+    return None
+
+
+def _build_pmkid_line(essid: str, ap_mac: str, sta_mac: str, pmkid: str) -> str:
+    essid_hex = essid.encode("utf-8", errors="replace").hex()
+    return (
+        f"WPA*01*{pmkid}*{ap_mac.replace(':', '')}"
+        f"*{sta_mac.replace(':', '')}*{essid_hex}***"
+    )
+
+
+def _derive_macs(
+    frames: dict, ap_mac: str | None
+) -> tuple[str | None, str | None]:
+    """Resolve the (AP, station) MAC pair from whichever handshake frame exists.
+
+    M2 runs station -> AP (addr1 = AP, addr2 = station) while M1/M3 run the
+    other way, so M1 can supply the pair for PMKID-only captures that never
+    contain an M2.
+    """
+    for msg in ("M2", "M1", "M3"):
+        pkt = frames.get(msg)
+        if pkt is None or not pkt.haslayer(Dot11):
+            continue
+        try:
+            d = pkt[Dot11]
+            a1 = _format_mac(str(d.addr1))
+            a2 = _format_mac(str(d.addr2))
+        except Exception:
+            continue
+        ap, sta = (a1, a2) if msg == "M2" else (a2, a1)
+        if ap_mac:
+            if a1 == ap_mac:
+                ap, sta = a1, a2
+            elif a2 == ap_mac:
+                ap, sta = a2, a1
+        if ap and sta and ap != sta:
+            return ap, sta
+    return ap_mac, None
 
 
 def _format_mac(mac) -> str:
@@ -137,7 +222,13 @@ def _build_line(
 
 def convert_cap_to_hc22000(
     cap_path: str, output_path: str, packets: list | None = None
-) -> bool:
+) -> tuple[bool, str]:
+    """Convert a capture into hashcat mode 22000 lines.
+
+    Returns ``(True, "")`` on success, otherwise ``(False, reason)`` where
+    ``reason`` is one of :data:`REASON_UNSUPPORTED_AKM` or
+    :data:`REASON_NO_FRAMES`.
+    """
     log_debug(f"convert_cap_to_hc22000: reading {cap_path}")
     if packets is None:
         try:
@@ -152,7 +243,7 @@ def convert_cap_to_hc22000(
                         packets.append(pkt)
         except Exception as e:
             log_error(f"Failed to read {cap_path}", e)
-            return False
+            return False, REASON_NO_FRAMES
     log_debug(
         f"convert_cap_to_hc22000: loaded {len(packets)} relevant packet(s) from cap"
     )
@@ -175,66 +266,53 @@ def convert_cap_to_hc22000(
         bssid = _pkt_bssid(pkt) or "unknown"
         g = groups.setdefault(bssid, {"frames": {}, "essid": ""})
         g["frames"][msg] = pkt
-        if pkt.haslayer(Dot11):
-            try:
-                d = pkt[Dot11]
-                g.setdefault("addr1", _format_mac(str(d.addr1)))
-                g.setdefault("addr2", _format_mac(str(d.addr2)))
-            except Exception:
-                pass
 
     lines: list[str] = []
-    skipped_version = 0
+    unsupported_akm = 0
     for bssid, g in groups.items():
         frames = g["frames"]
-        if "M2" not in frames:
+        if not frames:
             continue
-        if not _m2_version_supported(frames["M2"][EAPOL_KEY]):
-            skipped_version += 1
-            log_debug(
-                f"convert_cap_to_hc22000: skipping {bssid} "
-                "(M2 key descriptor version 0, unsupported by hashcat)"
-            )
-            continue
-        m2_pkt = frames["M2"]
         essid = g.get("essid") or ""
-        ap_mac = bssid if bssid != "unknown" else None
-        sta_mac = None
-        try:
-            if m2_pkt.haslayer(Dot11):
-                a1 = _format_mac(str(m2_pkt[Dot11].addr1))
-                a2 = _format_mac(str(m2_pkt[Dot11].addr2))
-                if ap_mac and a2 != ap_mac and a1 == ap_mac:
-                    sta_mac = a2
-                elif ap_mac and a1 != ap_mac:
-                    sta_mac = a1
-                else:
-                    if not ap_mac:
-                        ap_mac = a1
-                        sta_mac = a2
-                    else:
-                        sta_mac = a2 if a1 == ap_mac else a1
-        except Exception:
-            pass
-        if not ap_mac or not sta_mac:
+        m2_pkt = frames.get("M2")
+        ap_mac, sta_mac = _derive_macs(frames, bssid if bssid != "unknown" else None)
+        # Key descriptor version 0 is only used by AKMs whose PMK does not come
+        # from a passphrase (SAE / OWE / FILS). Neither the EAPOL path nor a
+        # PMKID derived from that PMK can ever be matched by a wordlist, so such
+        # a network must be reported instead of burning a full run on it.
+        akm_unusable = m2_pkt is not None and not _m2_version_supported(
+            m2_pkt[EAPOL_KEY]
+        )
+        line = None
+        if not akm_unusable and ap_mac and sta_mac:
+            line = _build_line(essid, ap_mac, sta_mac, frames)
+        if line is None and not akm_unusable and ap_mac and sta_mac and essid:
+            pmkid = _find_pmkid(frames)
+            if pmkid:
+                line = _build_pmkid_line(essid, ap_mac, sta_mac, pmkid)
+                log_debug(
+                    f"convert_cap_to_hc22000: {bssid} emitted as PMKID line "
+                    "(WPA*01* needs no EAPOL key descriptor)"
+                )
+        if line is None:
+            if akm_unusable:
+                unsupported_akm += 1
+                log_debug(
+                    f"convert_cap_to_hc22000: {bssid} skipped "
+                    "(M2 key descriptor version 0 = non-PSK AKM)"
+                )
             continue
-        line = _build_line(essid, ap_mac, sta_mac, frames)
-        if line:
-            lines.append(line)
+        lines.append(line)
+
     log_debug(f"convert_cap_to_hc22000: built {len(lines)} hc22000 line(s)")
     if not lines:
-        if skipped_version:
-            colored_log(
-                "warning",
-                "Handshake uses key descriptor version 0, which hashcat cannot "
-                "load — trying aircrack-ng instead.",
-            )
-        else:
-            log_debug("convert_cap_to_hc22000: M2 not found in capture")
-        return False
+        if unsupported_akm:
+            return False, REASON_UNSUPPORTED_AKM
+        log_debug("convert_cap_to_hc22000: no usable M1/M2 or PMKID frame found")
+        return False, REASON_NO_FRAMES
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     with open(output_path, "w", encoding="utf-8") as f:
         for line in lines:
             f.write(line + "\n")
     log_debug(f"convert_cap_to_hc22000: OK wrote {len(lines)} line(s) to {output_path}")
-    return True
+    return True, ""

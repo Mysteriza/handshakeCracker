@@ -20,6 +20,8 @@ Audit WPA/WPA2 networks by cracking pre-captured handshakes. Cross-platform (Win
 - **Zero-config** — Auto-installs Python packages, downloads aircrack-ng/hashcat, and fetches the curated wordlist on first run
 - **Cross-platform** — Windows auto-downloads binaries; Linux auto-installs via apt-get
 - **EAPOL validation** — Scapy-based M1/M2/M3/M4 table rejects invalid captures before cracking
+- **PMKID support** — Emits `WPA*01*` lines from PMKID key-data elements, so captures without a usable M2 still crack
+- **WPA3 detection** — Captures with a non-PSK AKM (SAE/OWE, key descriptor version 0) are reported and skipped instead of wasting a full wordlist run
 - **Batch processing** — Queue multiple .cap/.pcap files from `handshakes/`
 - **Duplicate skip** — Skips networks already cracked in previous runs
 - **Dynamic GPU Workload** — Adaptively uses `Workload 4` with Optimized Kernels (`-O`) for discrete GPUs, and safe standard kernels for integrated GPUs.

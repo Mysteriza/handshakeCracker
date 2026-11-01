@@ -11,11 +11,12 @@ from src.console import colored_log, console, log_debug, log_error
 from src.results import save_cracked_result
 from src.utils import lower_process_priority, sanitize_ssid, strip_capture_extension
 
-from .convert import convert_cap_to_hc22000
+from .convert import REASON_UNSUPPORTED_AKM, convert_cap_to_hc22000
 from .setup import get_hashcat_path, warmup_hashcat_kernel
 
 _SYSTEM = platform.system()
 HASHCAT_EXHAUSTED = "__HASHCAT_EXHAUSTED__"
+HASHCAT_UNSUPPORTED = "__HASHCAT_UNSUPPORTED__"
 
 _SPEED_RE = re.compile(r"Speed\.#[0-9]+.*:\s+(\d+)\s+H/s")
 _SHOW_CACHE: dict[str, tuple[float, float, str | None]] = {}
@@ -135,6 +136,22 @@ def _kill_lingering_hashcat():
             )
     except Exception:
         pass
+
+
+def _terminate_proc(proc: "subprocess.Popen | None"):
+    """Stop a hashcat child process and make sure it is really gone."""
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+    except Exception as e:
+        log_debug(f"crack_with_hashcat: failed to terminate child: {e}")
 
 
 def _show_cached(
@@ -381,19 +398,15 @@ def crack_with_hashcat(
         log_error("hashcat binary not found at path", e)
         return None
     except KeyboardInterrupt:
-        if proc:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
-        colored_log("warning", "Hashcat cracking interrupted by user.")
-        return HASHCAT_EXHAUSTED
+        # Never swallow Ctrl+C. Returning HASHCAT_EXHAUSTED here made the caller
+        # report "Password not found" for a run the user had actually aborted,
+        # and on Windows the pending CTRL_C_EVENT re-fired on the next blocking
+        # stdout read, so every following handshake aborted instantly too.
+        _terminate_proc(proc)
+        log_debug("crack_with_hashcat: interrupted by user (Ctrl+C)")
+        raise
     except Exception as e:
-        if proc:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
+        _terminate_proc(proc)
         log_error("Hashcat execution failed", e)
         return None
 
@@ -455,11 +468,23 @@ def hashcat_crack_handshake(
         else:
             colored_log("info", "Converting .cap to hashcat format (hc22000)...")
             log_debug(f"hashcat_crack_handshake: hc22000 output path: {hc22000_path}")
-            if not convert_cap_to_hc22000(handshake_path, hc22000_path, packets):
-                colored_log("error", "Failed to convert .cap to hc22000 format.")
+            ok, reason = convert_cap_to_hc22000(
+                handshake_path, hc22000_path, packets
+            )
+            if not ok:
                 log_debug(
-                    "hashcat_crack_handshake: convert_cap_to_hc22000 returned False"
+                    f"hashcat_crack_handshake: conversion failed reason={reason!r}"
                 )
+                if reason == REASON_UNSUPPORTED_AKM:
+                    colored_log(
+                        "warning",
+                        "This capture uses a non-PSK AKM (key descriptor version "
+                        "0, typically WPA3-SAE/OWE), so its PMK is not derived "
+                        "from the passphrase. A wordlist attack cannot recover "
+                        "it — skipping this network.",
+                    )
+                    return HASHCAT_UNSUPPORTED
+                colored_log("error", "Failed to convert .cap to hc22000 format.")
                 return None
             _write_hc22000_meta(handshake_path, hc22000_path)
 

@@ -27,18 +27,13 @@ def _enable_vt():
     return False
 
 
-def _init_colorama():
-    try:
-        import colorama
-
-        colorama.init()
-        return True
-    except Exception:
-        return False
-
-
 _enable_vt()
-_init_colorama()
+
+# NOTE: colorama is intentionally NOT used. On Windows it wraps sys.stdout and
+# only translates SGR colour codes — Rich's Live/Progress cursor sequences
+# (ESC[1A, ESC[2K) pass through unconverted and Rich's chunked writes get split,
+# which is what produced literal '←[2K' / '←[31m' garbage in the terminal.
+# _enable_vt() plus Rich's own VT detection is sufficient on Win10+.
 
 console = Console(highlight=False)
 

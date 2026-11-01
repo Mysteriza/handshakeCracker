@@ -1,7 +1,6 @@
 import os
 import platform
 import subprocess
-import sys
 import tempfile
 import time
 
@@ -208,45 +207,52 @@ def warmup_hashcat_kernel(hc22000_path: str | None = None) -> bool:
         )
         if proc.stdout is None:
             raise RuntimeError("stdout pipe not created")
-        output_lines: list[str] = []
         device_name = ""
-        import threading
+        from rich.progress import (
+            Progress,
+            SpinnerColumn,
+            TextColumn,
+            TimeElapsedColumn,
+        )
 
-        _spin_stop = threading.Event()
-
-        def _spin():
-            chars = ["-", "\\", "|", "/"]
-            c = 0
-            while not _spin_stop.is_set():
-                sys.stdout.write(f"\r  {chars[c % 4]} Compiling GPU kernel...")
-                sys.stdout.flush()
-                c += 1
-                time.sleep(0.25)
-
-        spin_thread = threading.Thread(target=_spin, daemon=True)
-        spin_thread.start()
-        for line in proc.stdout:
-            line_str = line.rstrip("\n\r")
-            output_lines.append(line_str)
-            if line_str.startswith("* Device #"):
-                device_name = (
-                    line_str.split(",")[0].replace("* Device #1: ", "").strip()
+        progress = Progress(
+            SpinnerColumn(spinner_name="dots12", style="cyan"),
+            TextColumn("[progress.description]{task.description}"),
+            TimeElapsedColumn(),
+            console=console,
+            transient=True,
+        )
+        timed_out = False
+        with progress:
+            task = progress.add_task("[cyan]Compiling GPU kernel...", total=None)
+            for line in proc.stdout:
+                line_str = line.rstrip("\n\r")
+                if line_str.startswith("* Device #"):
+                    device_name = (
+                        line_str.split(",")[0].replace("* Device #1: ", "").strip()
+                    )
+            try:
+                proc.wait(timeout=300)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                timed_out = True
+                log_debug(
+                    "warmup_hashcat_kernel: timed out after 300s, process killed"
                 )
-        try:
-            proc.wait(timeout=300)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-            log_debug("warmup_hashcat_kernel: timed out after 300s, process killed")
+                progress.update(
+                    task, description="[red]GPU kernel compilation timed out"
+                )
+            if not timed_out:
+                progress.update(
+                    task, description="[green]GPU kernel compilation finished"
+                )
+        if timed_out:
             colored_log(
-                "warning", "GPU kernel compilation timed out (>5 min). Skipping warmup."
+                "warning",
+                "GPU kernel compilation timed out (>5 min). Skipping warmup.",
             )
             return False
-        finally:
-            _spin_stop.set()
-            spin_thread.join(timeout=2)
-            sys.stdout.write("\r" + " " * 40 + "\r")
-            sys.stdout.flush()
         elapsed = time.time() - start
         log_debug(
             f"warmup_hashcat_kernel: finished in {elapsed:.2f}s (rc={proc.returncode})"

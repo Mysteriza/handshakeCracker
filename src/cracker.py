@@ -2,9 +2,10 @@ import atexit
 import os
 import re
 import subprocess
-import sys
 import threading
 import time
+
+from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 
 from src.backend import CrackerBackend
 from src.config import RESULTS_DIR
@@ -44,7 +45,6 @@ def get_already_cracked_essids() -> set[str]:
     return cracked_essids
 
 
-_SPINNER = ["-", "\\", "|", "/"]
 _active_procs: list[subprocess.Popen] = []
 _active_procs_lock = threading.Lock()
 
@@ -67,17 +67,12 @@ def _terminate_all():
 atexit.register(_terminate_all)
 
 
-def _write_status(spin_char: str, msg: str):
-    sys.stdout.write(f"\r  {spin_char} {msg}".ljust(110) + "\r")
-    sys.stdout.flush()
-
-
-def _clear_status():
-    sys.stdout.write("\r" + " " * 110 + "\r")
-    sys.stdout.flush()
-
-
-def _crack_worker(wordlist_path: str, handshake_path: str, results: list):
+def _crack_worker(
+    wordlist_path: str,
+    handshake_path: str,
+    results: list,
+    failures: list,
+):
     try:
         proc = subprocess.Popen(
             ["aircrack-ng", "-w", wordlist_path, handshake_path],
@@ -89,13 +84,12 @@ def _crack_worker(wordlist_path: str, handshake_path: str, results: list):
         )
     except OSError as e:
         if getattr(e, "winerror", None) == 225:
-            _clear_status()
-            console.print(
-                "  Windows Defender blocked aircrack-ng.exe. Add an exclusion in Windows Security, then re-run."
+            failures.append(
+                "Windows Defender blocked aircrack-ng.exe. Add an exclusion in "
+                "Windows Security, then re-run."
             )
         else:
-            _clear_status()
-            console.print(f"  Failed to launch aircrack-ng: {e}")
+            failures.append(f"could not launch aircrack-ng: {e}")
         return
     with _active_procs_lock:
         _active_procs.append(proc)
@@ -103,9 +97,26 @@ def _crack_worker(wordlist_path: str, handshake_path: str, results: list):
     lower_process_priority(proc.pid)
 
     try:
-        stdout, _ = proc.communicate()
+        stdout, stderr = proc.communicate()
         if "KEY FOUND!" in stdout:
             results.append(stdout)
+            return
+        if proc.returncode != 0:
+            # aircrack-ng 1.7-win aborts with a cygwin exception on captures it
+            # cannot parse. Previously stderr was discarded, so the user only
+            # saw a cryptic stack-dump line and no explanation.
+            detail = next(
+                (
+                    ln.strip()
+                    for ln in reversed((stderr or "").splitlines())
+                    if ln.strip()
+                ),
+                "",
+            )
+            failures.append(
+                f"aircrack-ng exited with code {proc.returncode}"
+                + (f" — {detail}" if detail else "")
+            )
     finally:
         with _active_procs_lock:
             if proc in _active_procs:
@@ -126,48 +137,53 @@ class AircrackBackend(CrackerBackend):
                 f"Cracking {display_essid}... Almost there, checking matches...",
             ]
             msg_idx = 0
-            spin_idx = 0
-            iter_count = 0
             start_time = time.time()
-            last_switch = start_time
 
-            _write_status(_SPINNER[spin_idx % 4], messages[msg_idx])
-            spin_idx += 1
+            found_results: list[str] = []
+            failures: list[str] = []
 
-            found_results = []
-
-            # We pass the original wordlist_path directly to aircrack-ng.
-            # Aircrack-ng streams the file natively without loading it entirely into RAM.
-            t = threading.Thread(
+            # aircrack-ng streams the wordlist natively, so it is handed the
+            # original path instead of a RAM-preloaded copy.
+            worker = threading.Thread(
                 target=_crack_worker,
-                args=(wordlist_path, handshake_path, found_results),
+                args=(wordlist_path, handshake_path, found_results, failures),
                 daemon=True,
             )
-            t.start()
-            threads = [t]
-
-            while len(found_results) == 0 and any(t.is_alive() for t in threads):
-                iter_count += 1
-                if iter_count % 6 == 0:
-                    _write_status(_SPINNER[spin_idx % 4], messages[msg_idx])
-                    spin_idx += 1
-                now = time.time()
-                if now - last_switch >= 6:
-                    msg_idx = (msg_idx + 1) % len(messages)
-                    last_switch = now
-                time.sleep(0.1)
-
-            _clear_status()
-
-            # If we return early or finish, make sure to join threads
-            for t in threads:
-                if t.is_alive():
-                    t.join(timeout=2)
+            progress = Progress(
+                SpinnerColumn(spinner_name="dots12", style="cyan"),
+                TextColumn("[progress.description]{task.description}"),
+                TimeElapsedColumn(),
+                console=console,
+                transient=True,
+            )
+            with progress:
+                task = progress.add_task(f"[cyan]{messages[0]}", total=None)
+                worker.start()
+                last_switch = time.time()
+                while worker.is_alive() and not found_results:
+                    now = time.time()
+                    if now - last_switch >= 6:
+                        msg_idx = (msg_idx + 1) % len(messages)
+                        last_switch = now
+                        progress.update(
+                            task, description=f"[cyan]{messages[msg_idx]}"
+                        )
+                    time.sleep(0.1)
+            worker.join(timeout=2)
 
             if not found_results:
-                console.print(
-                    "  Password not found in wordlist. Try a larger wordlist."
-                )
+                if failures:
+                    for detail in failures:
+                        log_error("aircrack-ng fallback failed", Exception(detail))
+                        console.print(f"  [red]aircrack-ng error:[/red] {detail}")
+                    console.print(
+                        "  aircrack-ng could not process this capture, so no "
+                        "password was tested."
+                    )
+                else:
+                    console.print(
+                        "  Password not found in wordlist. Try a larger wordlist."
+                    )
                 return None
 
             result_stdout = found_results[0]
@@ -192,7 +208,6 @@ class AircrackBackend(CrackerBackend):
                     strip_capture_extension(handshake_path) + "_determined_final"
                 )
 
-            _clear_status()
             console.print(f"  Password: {password}")
             console.print(f"  Time: {time_str}")
 
@@ -210,4 +225,3 @@ class AircrackBackend(CrackerBackend):
             return None
         finally:
             _terminate_all()
-            _clear_status()

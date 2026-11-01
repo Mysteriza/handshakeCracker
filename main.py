@@ -47,7 +47,7 @@ from src.backend import CrackerBackend
 from src.config import HANDSHAKES_DIR, WORDLIST_NAME
 from src.console import colored_log, console, log_debug, log_error
 from src.cracker import AircrackBackend, get_already_cracked_essids
-from src.hashcat import HASHCAT_EXHAUSTED, HashcatBackend
+from src.hashcat import HASHCAT_EXHAUSTED, HASHCAT_UNSUPPORTED, HashcatBackend
 from src.setup import auto_setup
 from src.ui import choose_wordlist, get_manual_handshake_paths
 from src.utils import scan_default_directory, strip_capture_extension
@@ -183,7 +183,14 @@ def main():
             cracked = backend.crack(handshake_path, wordlist_path, base_essid)
             log_debug(f"main: backend returned {cracked!r}")
 
-            if cracked is None and use_hashcat:
+            unsupported = False
+            if cracked == HASHCAT_UNSUPPORTED:
+                # Non-PSK AKM (WPA3-SAE/OWE): no wordlist can ever recover it,
+                # so do not burn time on the aircrack-ng fallback either.
+                cracked = None
+                unsupported = True
+                log_debug("main: capture skipped, unsupported AKM")
+            elif cracked is None and use_hashcat:
                 colored_log("warning", "Hashcat failed — falling back to aircrack-ng.")
                 log_debug("main: hashcat failed, fallback to AircrackBackend")
                 fallback = AircrackBackend()
@@ -197,6 +204,8 @@ def main():
 
             if cracked:
                 console.print("  [green]Done.[/green]")
+            elif unsupported:
+                console.print("  [yellow]Skipped (unsupported AKM).[/yellow]")
             else:
                 console.print("  [red]Failed.[/red]")
 
