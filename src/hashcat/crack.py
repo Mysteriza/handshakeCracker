@@ -129,11 +129,10 @@ def _kill_lingering_hashcat():
                 timeout=10,
             )
         else:
-            subprocess.run(
-                ["pkill", "-9", "-x", _hashcat_process_name()],
-                capture_output=True,
-                timeout=10,
-            )
+            pkill_cmd = ["pkill", "-9", "-x", _hashcat_process_name()]
+            if hasattr(os, "getuid"):
+                pkill_cmd[1:1] = ["-u", str(os.getuid())]
+            subprocess.run(pkill_cmd, capture_output=True, timeout=10)
     except Exception:
         pass
 

@@ -1,4 +1,8 @@
-from src.utils import sanitize_ssid, strip_capture_extension
+import os
+
+import pytest
+
+from src.utils import find_exe_in_path, sanitize_ssid, strip_capture_extension
 
 
 def test_sanitize_ssid():
@@ -37,3 +41,16 @@ def test_sanitize_ssid_empty():
 
 def test_sanitize_ssid_only_illegal():
     assert sanitize_ssid('/*?:"<>|') == ""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable permissions")
+def test_find_exe_in_path_skips_non_executable(tmp_path, monkeypatch):
+    candidate = tmp_path / "tool"
+    candidate.write_text("")
+    candidate.chmod(0o644)
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    assert find_exe_in_path("tool") is None
+
+    candidate.chmod(0o755)
+    assert find_exe_in_path("tool") == str(candidate)

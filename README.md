@@ -28,7 +28,7 @@ Audit WPA/WPA2 networks by cracking pre-captured handshakes. Cross-platform (Win
 - **Dynamic GPU Workload** — Adaptively uses `Workload 4` with Optimized Kernels (`-O`) for discrete GPUs, and safe standard kernels for integrated GPUs.
 - **Diagnostic logging** — Hashcat output logged to `hc22000_cache/hashcat_debug.log` for troubleshooting
 - **Debug logging** — Detailed logs written to `debug_log.txt` (rotated automatically)
-- **Permission resilient** — Falls back to `%TEMP%` automatically if the project directory isn't writable
+- **Permission resilient**: Falls back to a private per-user temp directory, never a shared predictable path, if the project directory is not writable
 
 ## Performance
 

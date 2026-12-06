@@ -108,7 +108,9 @@ def scan_default_directory(directory_path: str) -> list[str]:
 def find_exe_in_path(exe: str) -> str | None:
     for path in os.environ.get("PATH", "").split(os.pathsep):
         candidate = os.path.join(path.strip('"'), exe)
-        if os.path.isfile(candidate):
+        if os.path.isfile(candidate) and (
+            os.name == "nt" or os.access(candidate, os.X_OK)
+        ):
             return candidate
     return None
 

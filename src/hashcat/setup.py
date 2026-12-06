@@ -59,15 +59,10 @@ def get_hashcat_path() -> str | None:
     global _hashcat_path_cache
     if _hashcat_path_cache:
         return _hashcat_path_cache
-    for exe in _hashcat_binary_names():
-        found = _find_in_path(exe)
-        if found:
-            log_debug(f"get_hashcat_path: found in PATH: {found}")
-            _make_executable(found)
-            _hashcat_path_cache = found
-            return found
     root = _get_root()
     checked: list[str] = []
+    # Prefer the copy this program extracted and checksum-verified over an
+    # arbitrary same-named file earlier in PATH.
     for exe in _hashcat_binary_names():
         local = os.path.join(root, BIN_DIR, f"hashcat-{HASHCAT_VERSION}", exe)
         checked.append(local)
@@ -76,6 +71,12 @@ def get_hashcat_path() -> str | None:
             _make_executable(local)
             _hashcat_path_cache = local
             return local
+    for exe in _hashcat_binary_names():
+        found = _find_in_path(exe)
+        if found:
+            log_debug(f"get_hashcat_path: found in PATH: {found}")
+            _hashcat_path_cache = found
+            return found
     log_debug(f"get_hashcat_path: not found (checked PATH and {', '.join(checked)})")
     return None
 
@@ -93,9 +94,11 @@ def _extract_archive(archive: str, dest: str) -> bool:
                 colored_log("info", "Downloading 7-Zip standalone extractor...")
                 log_debug("_extract_archive: downloading 7zr.exe")
 
-                download_with_progress(
+                if not download_with_progress(
                     "https://www.7-zip.org/a/7zr.exe", sz, "Downloading 7zr"
-                )
+                ) or not os.path.isfile(sz):
+                    colored_log("error", "Could not download the 7-Zip extractor.")
+                    return False
             extractor = [sz, "x", archive, f"-o{dest}", "-y"]
             extractor_name = "7zr"
         else:

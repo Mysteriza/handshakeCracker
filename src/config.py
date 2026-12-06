@@ -1,6 +1,49 @@
 import os
 import tempfile
 
+_FALLBACK_ROOT: str | None = None
+
+
+def _fallback_root() -> str:
+    """Return a private per-user directory when the project is not writable.
+
+    A shared ``/tmp/handshakeCracker`` would let another local user pre-create
+    the directory and plant an executable that this process later runs. Prefer
+    XDG_RUNTIME_DIR, then a uid-suffixed temp path; if a safe directory cannot
+    be verified, use a fresh mkdtemp root.
+    """
+    global _FALLBACK_ROOT
+    if _FALLBACK_ROOT:
+        return _FALLBACK_ROOT
+
+    xdg_runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg_runtime and os.path.isdir(xdg_runtime) and os.access(xdg_runtime, os.W_OK):
+        candidate = os.path.join(xdg_runtime, "handshakeCracker")
+    else:
+        getuid = getattr(os, "getuid", None)
+        suffix = f"-{getuid()}" if getuid else ""
+        candidate = os.path.join(
+            tempfile.gettempdir(), f"handshakeCracker{suffix}"
+        )
+
+    safe = False
+    try:
+        os.makedirs(candidate, mode=0o700, exist_ok=True)
+        if not os.path.islink(candidate):
+            st = os.stat(candidate)
+            if hasattr(os, "getuid"):
+                safe = st.st_uid == os.geteuid() and (st.st_mode & 0o077) == 0
+            else:
+                safe = True
+    except OSError:
+        safe = False
+
+    if safe:
+        _FALLBACK_ROOT = candidate
+    else:
+        _FALLBACK_ROOT = tempfile.mkdtemp(prefix="handshakeCracker-")
+    return _FALLBACK_ROOT
+
 
 def _find_writable_dir(preferred: str) -> str:
     if os.path.isabs(preferred):
@@ -14,9 +57,7 @@ def _find_writable_dir(preferred: str) -> str:
     if os.access(parent, os.W_OK):
         return base
 
-    return os.path.join(
-        tempfile.gettempdir(), "handshakeCracker", preferred.lstrip("./\\")
-    )
+    return os.path.join(_fallback_root(), preferred.lstrip("./\\"))
 
 
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
