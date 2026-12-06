@@ -33,6 +33,8 @@ __all__ = [
     "sanitize_ssid",
     "scan_default_directory",
     "find_exe_in_path",
+    "find_7z",
+    "is_windows",
     "download_with_progress",
     "extract_local_zip",
     "download_wordlist",
@@ -108,4 +110,22 @@ def find_exe_in_path(exe: str) -> str | None:
         candidate = os.path.join(path.strip('"'), exe)
         if os.path.isfile(candidate):
             return candidate
+    return None
+
+
+def is_windows() -> bool:
+    return platform.system() == "Windows"
+
+
+def find_7z() -> str | None:
+    """Return the first usable 7-Zip command, if any.
+
+    Distributions ship different command names: Debian/Fedora/Arch usually
+    provide ``7z`` (p7zip or 7zip), while some minimal images only ship
+    ``7za`` or ``7zr``.
+    """
+    for exe in ("7z", "7za", "7zr", "7zz"):
+        found = find_exe_in_path(exe)
+        if found:
+            return found
     return None

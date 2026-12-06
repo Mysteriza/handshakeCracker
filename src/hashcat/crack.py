@@ -12,7 +12,7 @@ from src.results import save_cracked_result
 from src.utils import lower_process_priority, sanitize_ssid, strip_capture_extension
 
 from .convert import REASON_UNSUPPORTED_AKM, convert_cap_to_hc22000
-from .setup import get_hashcat_path, warmup_hashcat_kernel
+from .setup import get_hashcat_path, hashcat_env, warmup_hashcat_kernel
 
 _SYSTEM = platform.system()
 HASHCAT_EXHAUSTED = "__HASHCAT_EXHAUSTED__"
@@ -93,6 +93,14 @@ def _log_hashcat_output(heading: str, lines: list[str]):
             log_debug(f"  {line}")
 
 
+def _hashcat_process_name() -> str:
+    """Match the actual executable name (Linux releases use hashcat.bin)."""
+    exe = get_hashcat_path()
+    if exe:
+        return os.path.basename(exe)
+    return "hashcat.exe" if _SYSTEM == "Windows" else "hashcat.bin"
+
+
 def _hashcat_running() -> bool:
     try:
         if _SYSTEM == "Windows":
@@ -102,7 +110,7 @@ def _hashcat_running() -> bool:
             )
             return "hashcat.exe" in (r.stdout or "").lower()
         r = subprocess.run(
-            ["pgrep", "-x", "hashcat"], capture_output=True, timeout=10
+            ["pgrep", "-x", _hashcat_process_name()], capture_output=True, timeout=10
         )
         return r.returncode == 0
     except Exception:
@@ -122,7 +130,9 @@ def _kill_lingering_hashcat():
             )
         else:
             subprocess.run(
-                ["pkill", "-9", "-x", "hashcat"], capture_output=True, timeout=10
+                ["pkill", "-9", "-x", _hashcat_process_name()],
+                capture_output=True,
+                timeout=10,
             )
     except Exception:
         pass
@@ -161,6 +171,7 @@ def _show_cached(
             [hc_exe, "-m", "22000", "--show",
              "--potfile-path", potfile, hc22000_path],
             capture_output=True, text=True, timeout=60, cwd=hc_dir,
+            env=hashcat_env(),
         )
         pre_password = _parse_show_output(show.stdout or "")
         log_debug(
@@ -274,6 +285,7 @@ def crack_with_hashcat(
             encoding="utf-8",
             errors="replace",
             cwd=hc_dir,
+            env=hashcat_env(),
         )
         if proc.stdout is None:
             raise RuntimeError("stdout pipe not created")

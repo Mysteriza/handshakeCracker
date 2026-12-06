@@ -16,9 +16,10 @@ Audit WPA/WPA2 networks by cracking pre-captured handshakes. Cross-platform (Win
 - **Smart fallback** — If hashcat exhausts all passwords without a match, skips aircrack-ng instead of wasting time
 - **One-time kernel warmup** — First run compiles GPU kernels with live spinner (30-90s), cached for subsequent runs
 - **Smart HC22000 Caching** — Permanent caching of converted handshakes prevents redundant `.pcap` to `.hc22000` re-conversions
-- **Auto-Update & Offline Mode** — Automatically checks GitHub for wordlist updates via HTTP ETag on startup; gracefully falls back to offline mode if the internet is unavailable
+- **Auto-Update & Offline Mode**: Checks the public wordlist via HTTP ETag at most every 6 hours, downloads to a temp file before atomic replacement, sends a proper User-Agent, and keeps the existing local list when offline or rate-limited
 - **Zero-config** — Auto-installs Python packages, downloads aircrack-ng/hashcat, and fetches the curated wordlist on first run
-- **Cross-platform** — Windows auto-downloads binaries; Linux auto-installs via apt-get
+- **Cross-platform**: Windows auto-downloads binaries; Linux auto-installs via `dnf`, `apt-get`, `pacman`, `zypper`, or `apk`, and detects the correct `hashcat.bin`/`hashcat.exe` binary name
+- **Compute runtime check**: Verifies that hashcat can see an OpenCL/CUDA device before choosing it, so the program falls back to aircrack-ng instead of failing every crack
 - **EAPOL validation** — Scapy-based M1/M2/M3/M4 table rejects invalid captures before cracking
 - **PMKID support** — Emits `WPA*01*` lines from PMKID key-data elements, so captures without a usable M2 still crack
 - **WPA3 detection** — Captures with a non-PSK AKM (SAE/OWE, key descriptor version 0) are reported and skipped instead of wasting a full wordlist run
@@ -88,9 +89,27 @@ cd handshakeCracker
 
 The program auto-installs all dependencies on first run. No manual setup required.
 
+Hashcat needs an OpenCL runtime. If no compute device is detected, the program
+reports the exact package to install and falls back to aircrack-ng. On Fedora:
+
+```bash
+sudo dnf install aircrack-ng 7zip mesa-libOpenCL pocl
+```
+
+The setup detects the package manager from the running system (`dnf`,
+`apt-get`, `pacman`, `zypper`, or `apk`) and selects the matching package names.
+It also verifies that hashcat can see a compute device, so a missing OpenCL
+runtime falls back to aircrack-ng with a clear install hint. On AMD systems,
+Mesa's `rusticl` driver is enabled automatically when hashcat starts.
+
 ## Alternative Wordlists
 
-By default, the program downloads a curated 8.5M password list. If you need a significantly larger and more comprehensive dictionary (and have the storage space), we highly recommend the **CrackStation Wordlist**:
+By default, the program downloads a curated 8.5M password list from the public
+[`Mysteriza/WiFi-Password-Wordlist`](https://github.com/Mysteriza/WiFi-Password-Wordlist)
+repository. It uses an unauthenticated HTTPS request with a normal User-Agent,
+checks at most once every six hours, and never embeds a GitHub token. If you
+need a significantly larger and more comprehensive dictionary (and have the
+storage space), we highly recommend the **CrackStation Wordlist**:
 
 - **[CrackStation's Password Cracking Dictionary](https://crackstation.net/crackstation-wordlist-password-cracking-dictionary.htm)** (15GB Uncompressed, ~1.5 Billion words).
 - You can place this file directly in the project root directory; the `.gitignore` has been pre-configured to ignore `crackstation*.txt` to prevent accidental GitHub uploads.
@@ -146,7 +165,7 @@ handshakeCracker/
     ├── validator.py     # Scapy handshake validation (M1-M4, PMKID)
     ├── cracker.py       # Aircrack-ng cracking (CPU)
     ├── updater.py       # Auto-update via git
-    ├── setup.py         # OS detection, auto-setup (parallel)
+    ├── setup.py         # OS/package-manager detection, auto-setup (parallel)
     └── hashcat/
         ├── convert.py   # .cap → .hc22000 (multi-BSSID)
         ├── crack.py     # Hashcat cracking + potfile cache

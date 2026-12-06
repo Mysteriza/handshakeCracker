@@ -7,6 +7,7 @@ import time
 from src.config import BIN_DIR, DEPS_DIR, HASHCAT_ARCHIVE_NAME, HASHCAT_SHA256, HASHCAT_URL, HASHCAT_VERSION, HCOV_DIR
 from src.console import colored_log, console, log_debug, log_error
 from src.io import download_with_progress
+from src.utils import find_7z, is_windows
 from src.utils import find_exe_in_path as _find_in_path
 
 _SYSTEM = platform.system()
@@ -15,26 +16,67 @@ _hashcat_path_cache = None
 
 
 def _get_root() -> str:
-    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    # __file__ is src/hashcat/setup.py; walk up three levels to the project root.
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _hashcat_binary_names(system: str | None = None) -> list[str]:
+    """Names used inside the official Hashcat release archive.
+
+    Linux/macOS builds ship ``hashcat.bin``; Windows ships ``hashcat.exe``.
+    A system-installed binary may simply be called ``hashcat``, so keep it
+    as the last fallback on POSIX.
+    """
+    if (system or _SYSTEM) == "Windows":
+        return ["hashcat.exe"]
+    return ["hashcat.bin", "hashcat"]
+
+
+def _make_executable(path: str) -> None:
+    if is_windows():
+        return
+    try:
+        mode = os.stat(path).st_mode
+        if not mode & 0o111:
+            os.chmod(path, mode | 0o111)
+    except OSError as e:
+        log_debug(f"_make_executable: could not chmod {path}: {e}")
+
+
+def hashcat_env() -> dict[str, str]:
+    """Environment for hashcat child processes.
+
+    Mesa exposes AMD GPUs through rusticl only when the driver is explicitly
+    enabled. Setting this is harmless on systems that do not use rusticl.
+    """
+    env = os.environ.copy()
+    if not is_windows() and not env.get("RUSTICL_ENABLE"):
+        env["RUSTICL_ENABLE"] = "radeonsi"
+    return env
 
 
 def get_hashcat_path() -> str | None:
     global _hashcat_path_cache
     if _hashcat_path_cache:
         return _hashcat_path_cache
-    exe = "hashcat.exe" if _SYSTEM == "Windows" else "hashcat"
-    found = _find_in_path(exe)
-    if found:
-        log_debug(f"get_hashcat_path: found in PATH: {found}")
-        _hashcat_path_cache = found
-        return found
+    for exe in _hashcat_binary_names():
+        found = _find_in_path(exe)
+        if found:
+            log_debug(f"get_hashcat_path: found in PATH: {found}")
+            _make_executable(found)
+            _hashcat_path_cache = found
+            return found
     root = _get_root()
-    local = os.path.join(root, BIN_DIR, f"hashcat-{HASHCAT_VERSION}", exe)
-    if os.path.isfile(local):
-        log_debug(f"get_hashcat_path: found locally: {local}")
-        _hashcat_path_cache = local
-        return local
-    log_debug(f"get_hashcat_path: not found (checked PATH and {local})")
+    checked: list[str] = []
+    for exe in _hashcat_binary_names():
+        local = os.path.join(root, BIN_DIR, f"hashcat-{HASHCAT_VERSION}", exe)
+        checked.append(local)
+        if os.path.isfile(local):
+            log_debug(f"get_hashcat_path: found locally: {local}")
+            _make_executable(local)
+            _hashcat_path_cache = local
+            return local
+    log_debug(f"get_hashcat_path: not found (checked PATH and {', '.join(checked)})")
     return None
 
 
@@ -45,7 +87,7 @@ def _extract_archive(archive: str, dest: str) -> bool:
     log_debug(f"_extract_archive: archive={archive} dest={dest}")
     extractor_name = "7z"
     try:
-        if _SYSTEM == "Windows":
+        if is_windows():
             sz = os.path.join(dest, "7zr.exe")
             if not os.path.isfile(sz):
                 colored_log("info", "Downloading 7-Zip standalone extractor...")
@@ -57,7 +99,15 @@ def _extract_archive(archive: str, dest: str) -> bool:
             extractor = [sz, "x", archive, f"-o{dest}", "-y"]
             extractor_name = "7zr"
         else:
-            extractor = ["7z", "x", archive, f"-o{dest}", "-y"]
+            seven_zip = find_7z()
+            if not seven_zip:
+                log_error(
+                    "No 7-Zip extractor found. Install one: "
+                    "dnf install 7zip | apt-get install p7zip-full | pacman -S p7zip"
+                )
+                return False
+            extractor = [seven_zip, "x", archive, f"-o{dest}", "-y"]
+            extractor_name = os.path.basename(seven_zip)
         log_debug(f"_extract_archive: extracting with {extractor[0]} from {archive}")
         r = subprocess.run(extractor, capture_output=True, text=True, timeout=120)
         ok = r.returncode == 0
@@ -65,11 +115,6 @@ def _extract_archive(archive: str, dest: str) -> bool:
         if not ok:
             log_debug(f"_extract_archive: {extractor[0]} stderr", r.stderr[:500])
         return ok
-    except FileNotFoundError:
-        log_error(
-            "7z not found. Install it: sudo apt-get install p7zip-full  (or  brew install p7zip on macOS)"
-        )
-        return False
     except Exception as e:
         log_debug(f"_extract_archive: {extractor_name} exception", str(e))
         return False
@@ -103,9 +148,7 @@ def ensure_hashcat() -> bool:
         tmp_path = tmp.name
         tmp.close()
         log_debug(f"ensure_hashcat: temp download path: {tmp_path}")
-        if not download_with_progress(
-            HASHCAT_URL, tmp_path, "Downloading hashcat", HASHCAT_SHA256
-        ):
+        if not download_with_progress(HASHCAT_URL, tmp_path, "hashcat", HASHCAT_SHA256):
             log_error("ensure_hashcat: download failed")
             return False
         log_debug("ensure_hashcat: download OK, extracting")
@@ -129,6 +172,46 @@ def ensure_hashcat() -> bool:
                 log_debug("ensure_hashcat: cleaned up temp file")
             except OSError:
                 pass
+
+
+def hashcat_runtime_available(hc_exe: str | None = None) -> bool:
+    """Return True when Hashcat can see at least one OpenCL/HIP/CUDA device."""
+    exe = hc_exe or get_hashcat_path()
+    if not exe:
+        return False
+    try:
+        r = subprocess.run(
+            [exe, "-I"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            env=hashcat_env(),
+        )
+    except Exception as e:
+        log_debug(f"hashcat_runtime_available: failed to query devices: {e}")
+        return False
+    output = f"{r.stdout or ''}\n{r.stderr or ''}"
+    if (
+        "No OpenCL, HIP or CUDA compatible platform found" in output
+        or "CL_PLATFORM_NOT_FOUND_KHR" in output
+    ):
+        log_debug("hashcat_runtime_available: no OpenCL/HIP/CUDA platform found")
+        return False
+    return True
+
+
+def opencl_install_hint() -> str:
+    if is_windows():
+        return "Install or update your GPU driver (it must provide OpenCL/CUDA)."
+    if _SYSTEM == "Darwin":
+        return "Hashcat on macOS needs a working OpenCL runtime from the OS/driver."
+    return (
+        "Install an OpenCL runtime, e.g. Fedora: sudo dnf install mesa-libOpenCL pocl; "
+        "Debian/Ubuntu: sudo apt-get install mesa-opencl-icd pocl-opencl-icd; "
+        "Arch: sudo pacman -S opencl-mesa pocl. NVIDIA users need the CUDA driver."
+    )
 
 
 def _kernel_cache_exists(hc_dir: str) -> bool:
@@ -204,6 +287,7 @@ def warmup_hashcat_kernel(hc22000_path: str | None = None) -> bool:
             encoding="utf-8",
             errors="replace",
             cwd=hc_dir,
+            env=hashcat_env(),
         )
         if proc.stdout is None:
             raise RuntimeError("stdout pipe not created")

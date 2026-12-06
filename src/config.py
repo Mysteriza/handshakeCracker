@@ -22,6 +22,12 @@ def _find_writable_dir(preferred: str) -> str:
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 WORDLIST_URL = "https://raw.githubusercontent.com/Mysteriza/WiFi-Password-Wordlist/main/wifi-wordlist.txt"
+# GitHub asks clients to identify themselves. This is also used for release
+# downloads; it is a plain header, not an embedded token.
+HTTP_USER_AGENT = "handshakeCracker/1.0 (+https://github.com/Mysteriza/handshakeCracker)"
+# One HEAD request per run is already cheap; this keeps rapid restarts from
+# hammering GitHub while still picking up wordlist changes within six hours.
+WORDLIST_CHECK_INTERVAL_SECONDS = 6 * 60 * 60
 AIRCRACK_WIN_URL = "https://download.aircrack-ng.org/aircrack-ng-1.7-win.zip"
 HANDSHAKES_DIR = os.path.join(_PROJECT_ROOT, "handshakes")
 RESULTS_DIR = _find_writable_dir("cracked_results")

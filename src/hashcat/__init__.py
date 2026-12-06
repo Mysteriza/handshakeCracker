@@ -1,5 +1,11 @@
 from .crack import HASHCAT_EXHAUSTED, HASHCAT_UNSUPPORTED, HashcatBackend
-from .setup import add_bin_to_path, ensure_hashcat
+from .setup import (
+    add_bin_to_path,
+    ensure_hashcat,
+    get_hashcat_path,
+    hashcat_runtime_available,
+    opencl_install_hint,
+)
 
 __all__ = [
     "HASHCAT_EXHAUSTED",
@@ -7,6 +13,7 @@ __all__ = [
     "HashcatBackend",
     "add_bin_to_path",
     "ensure_hashcat",
+    "get_hashcat_path",
+    "hashcat_runtime_available",
+    "opencl_install_hint",
 ]
-
-__all__ = ["HashcatBackend", "HASHCAT_EXHAUSTED", "ensure_hashcat", "add_bin_to_path"]
